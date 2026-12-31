@@ -1,3 +1,4 @@
+import { parseLockfile } from 'lockguard-ci';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -1172,6 +1173,99 @@ export function scanBunLock(filePath: string): ScanResult[] {
  * @param scanNodeModules Whether to include node_modules directories in the scan. Defaults to false.
  * @returns Array of absolute lockfile paths.
  */
+
+const TRUSTED_LOCKFILE_REGISTRIES = new Set([
+	'registry.npmjs.org',
+	'registry.yarnpkg.com',
+	'registry.npmmirror.com',
+	'npm.pkg.github.com',
+]);
+
+/**
+ * Audit a lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lock`)
+ * for untrusted tarball/git resolution origins and missing cryptographic subresource integrity hashes.
+ */
+export function checkLockfileIntegrity(filePath: string): SecurityFinding[] {
+	const findings: SecurityFinding[] = [];
+	if (
+		!filePath.endsWith('package-lock.json') &&
+		!filePath.endsWith('npm-shrinkwrap.json') &&
+		!filePath.endsWith('pnpm-lock.yaml') &&
+		!filePath.endsWith('bun.lock')
+	) {
+		return findings;
+	}
+
+	let rawContent: string;
+	try {
+		rawContent = fs.readFileSync(filePath, 'utf8');
+	} catch {
+		return findings;
+	}
+
+	let packages;
+	try {
+		packages = parseLockfile(filePath, rawContent);
+	} catch {
+		return findings;
+	}
+
+	const normalizedLocation = filePath.replace(/\\/g, '/');
+	for (const pkg of packages) {
+		const pkgLabel = `${pkg.name}@${pkg.version}`;
+		const resolved = pkg.resolved?.trim();
+
+		if (
+			resolved &&
+			!resolved.startsWith('file:') &&
+			!resolved.startsWith('workspace:') &&
+			!resolved.startsWith('link:')
+		) {
+			let untrustedReason: string | null = null;
+			if (/^(?:git\+|git:|github:|bitbucket:|gitlab:)/i.test(resolved)) {
+				untrustedReason = `mutable git dependency source (${resolved})`;
+			} else if (/^http:\/\//i.test(resolved)) {
+				untrustedReason = `unencrypted HTTP tarball source (${resolved})`;
+			} else if (/^https:\/\//i.test(resolved)) {
+				try {
+					const host = new URL(resolved).hostname.toLowerCase();
+					if (!TRUSTED_LOCKFILE_REGISTRIES.has(host)) {
+						untrustedReason = `untrusted registry host "${host}" (${resolved})`;
+					}
+				} catch {
+					untrustedReason = `malformed resolved URL (${resolved})`;
+				}
+			}
+
+			if (untrustedReason) {
+				findings.push({
+					type: 'lockfile-integrity',
+					severity: 'high',
+					title: `Untrusted lockfile package source: ${pkgLabel}`,
+					description: `Lockfile entry for ${pkgLabel} resolves from ${untrustedReason}. Supply-chain attacks use off-registry tarballs or git URLs to bypass registry takedowns.`,
+					location: normalizedLocation,
+					line: pkg.line,
+					evidence: resolved,
+				});
+			}
+
+			if (/^https?:\/\//i.test(resolved) && (!pkg.integrity || !pkg.integrity.trim())) {
+				findings.push({
+					type: 'lockfile-integrity',
+					severity: 'medium',
+					title: `Missing lockfile integrity hash: ${pkgLabel}`,
+					description: `Lockfile entry for ${pkgLabel} resolves from "${resolved}" without a cryptographic subresource integrity (sha512/sha256) digest.`,
+					location: normalizedLocation,
+					line: pkg.line,
+					evidence: resolved,
+				});
+			}
+		}
+	}
+
+	return findings;
+}
+
 export function findLockfiles(
 	directory: string,
 	scanNodeModules: boolean = false,
@@ -2268,6 +2362,15 @@ export function runScan(
 					}
 				}
 			}
+
+			const integrityFindings = checkLockfileIntegrity(file);
+			for (const finding of integrityFindings) {
+				const key = `${finding.type}:${finding.location}:${finding.title}`;
+				if (!seenFindings.has(key)) {
+					seenFindings.add(key);
+					allSecurityFindings.push(finding);
+				}
+			}
 		}
 	}
 
@@ -2442,6 +2545,7 @@ export function generateSarifReport(summary: ScanSummary): SarifResult {
 		'malicious-runner': 'RUNNER',
 		'compromised-package': 'PKG',
 		'ide-persistence': 'PERSIST',
+		'lockfile-integrity': 'LOCKFILE',
 	};
 
 	for (const finding of summary.securityFindings) {

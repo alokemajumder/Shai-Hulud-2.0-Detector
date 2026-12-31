@@ -76,7 +76,8 @@ export type SecurityFindingType =
   | 'malware-hash-match'
   | 'runner-installation'
   | 'malicious-workflow-trigger'
-  | 'ide-persistence';
+  | 'ide-persistence'
+  | 'lockfile-integrity';
 
 export interface SecurityFinding {
   type: SecurityFindingType;

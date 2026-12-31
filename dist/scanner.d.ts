@@ -92,12 +92,10 @@ export declare function scanYarnLock(filePath: string): ScanResult[];
  */
 export declare function scanBunLock(filePath: string): ScanResult[];
 /**
- * Discover recognized lockfiles recursively (depth <= 5) excluding node_modules
- * and hidden directories.
- * @param directory Root directory to begin search.
- * @param scanNodeModules Whether to include node_modules directories in the scan. Defaults to false.
- * @returns Array of absolute lockfile paths.
+ * Audit a lockfile (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lock`)
+ * for untrusted tarball/git resolution origins and missing cryptographic subresource integrity hashes.
  */
+export declare function checkLockfileIntegrity(filePath: string): SecurityFinding[];
 export declare function findLockfiles(directory: string, scanNodeModules?: boolean, maxDepth?: number): string[];
 /**
  * Recursively locate package.json files up to a configurable depth (monorepo friendly), skipping
